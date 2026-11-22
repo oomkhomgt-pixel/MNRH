@@ -1,0 +1,39 @@
+# Caddy — เว็บเซิร์ฟเวอร์หน้าบ้านของเครื่องภาควิชา: ทำ HTTPS ให้อัตโนมัติ เสิร์ฟตัวแอป และส่งต่อ /api ไปเซิร์ฟเวอร์ซิงก์
+# แก้ 2 จุดก่อนใช้: ชื่อโดเมน (บรรทัด portfolio.ortho...) และอีเมล · ดู WINDOWS.md ขั้นที่ 5
+{
+	email it-ortho@example.go.th
+}
+
+portfolio.ortho.example.go.th {
+	# ถ้า รพ. ให้ใบรับรองมาเอง (เช่น wildcard ของ รพ.) ให้เปิดบรรทัดนี้แทนการขอใบรับรองอัตโนมัติ
+	# tls C:/mnrh/certs/fullchain.pem C:/mnrh/certs/privkey.pem
+
+	encode zstd gzip
+
+	@api path /api/portfolio/*
+	handle @api {
+		reverse_proxy 127.0.0.1:8090
+	}
+
+	handle {
+		root * C:/mnrh/site
+		redir / /portfolio/ 302
+		file_server
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-Server
+	}
+
+	log {
+		output file C:/mnrh/logs/caddy-access.log {
+			roll_size 20MiB
+			roll_keep 10
+		}
+	}
+}
