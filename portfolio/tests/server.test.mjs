@@ -24,7 +24,7 @@ function boot(env) {
 const tokenFor = (dir, user) => /\n\n  (\S+)\n/.exec(execFileSync(process.execPath, [SERVER, "create-token", user], { env: { ...process.env, DATA_DIR: dir }, encoding: "utf8" }))[1];
 const call = (base, method, token, body) => fetch(base, { method, headers: { ...(token ? { Authorization: "Bearer " + token } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
   body: body ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined }).then(async r => ({ status: r.status, json: await r.json().catch(() => null), cache: r.headers.get("cache-control") }));
-const env1 = { enc: "mnrh-e2e-v1", epoch: 1, kid: "k", z: "", iv: "", ct: "x", slots: [] };
+const env1 = { enc: "mnrh-e2e-v1", epoch: 1, kid: "k", z: "", iv: "aXY=", ct: "x", slots: [{ id: "admin" }] };
 
 export default async function run() {
   const t = suite("เซิร์ฟเวอร์ซิงก์ของภาควิชา (portfolio-server.js)");
@@ -32,7 +32,7 @@ export default async function run() {
   const tok = tokenFor(dir, "admin");
   const tokens = fs.readFileSync(path.join(dir, "tokens.json"), "utf8");
   t.check("create-token: เก็บแค่ค่าแฮช ไม่เก็บโทเคนจริง", tok.length >= 40 && !tokens.includes(tok) && /"admin"/.test(tokens));
-  const { p, base } = await boot({ DATA_DIR: dir, KEEP_VERSIONS: "2", MAX_MB: "1" });
+  const { p, base } = await boot({ DATA_DIR: dir, KEEP_VERSIONS: "2", MAX_MB: "1", VERSION_MIN_DAYS: "0" });
   try {
     t.eq("ไม่มีโทเคน / โทเคนผิด → 401", [(await call(base, "GET")).status, (await call(base, "GET", "x".repeat(40))).status], [401, 401]);
     const g0 = await call(base, "GET", tok);
@@ -45,17 +45,39 @@ export default async function run() {
     const race = await Promise.all([1, 2, 3].map(i => call(base, "PUT", tok, { baseRev: 1, data: { ...env1, ct: "r" + i } })));
     t.eq("ส่งพร้อมกันด้วยรุ่นเดียวกัน: ผ่านหนึ่งเดียว ที่เหลือได้ 409", race.map(r => r.status).sort(), [200, 409, 409]);
     for (let i = 0; i < 3; i++) await call(base, "PUT", tok, { baseRev: 2 + i, data: env1 });
-    const vers = fs.readdirSync(path.join(dir, "versions")).sort();
-    t.check("เก็บสำเนารุ่นก่อนหน้าตาม KEEP_VERSIONS (2) และเป็นรุ่นล่าสุด", JSON.stringify(vers) === '["dataset-r3.json","dataset-r4.json"]', JSON.stringify(vers));
-    t.eq("ชุดเข้ารหัสแล้ว: ส่งข้อมูลไม่เข้ารหัสทับ → 422", (await call(base, "PUT", tok, { baseRev: 5, data: { residents: [] } })).status, 422);
-    t.eq("ใหญ่เกิน MAX_MB → 413", (await call(base, "PUT", tok, { baseRev: 5, data: { ...env1, ct: "a".repeat(1.2 * 1024 * 1024) } })).status, 413);
+    const vers = fs.readdirSync(path.join(dir, "versions")).map(n => n.replace(/-\d+\.json$/, "")).sort();
+    t.check("เก็บสำเนารุ่นก่อนหน้าตาม KEEP_VERSIONS (2) และเป็นรุ่นล่าสุด", JSON.stringify(vers) === '["dataset-r3","dataset-r4"]', JSON.stringify(vers));
+    t.eq("ก้อนที่มีแค่ป้าย enc แต่ไม่มีเนื้อ/รายชื่อผู้ถือกุญแจ → 422", (await call(base, "PUT", tok, { baseRev: 5, data: { enc: "mnrh-e2e-v1", ct: "x" } })).status, 422);
+    /* ย้อนรุ่นด้วยมือตามคู่มือ: เอารุ่น 4 มาเป็นไฟล์หลัก → รุ่นถัดไปต้องได้เลขใหม่สูงกว่าทุกรุ่น และไฟล์รุ่นเก่าไม่ถูกทับ */
+    const v4 = fs.readdirSync(path.join(dir, "versions")).find(n => n.startsWith("dataset-r4-"));
+    const before = fs.readdirSync(path.join(dir, "versions")).length;
+    fs.copyFileSync(path.join(dir, "versions", v4), path.join(dir, "dataset.json"));
+    const rb = await call(base, "PUT", tok, { baseRev: 4, data: env1 });
+    t.check("ย้อนรุ่นด้วยมือแล้วส่งต่อ: ได้เลขรุ่นใหม่ที่ไม่ซ้ำของเดิม และไฟล์รุ่นเก่ายังอยู่ครบ",
+      rb.status === 200 && rb.json.rev === 6 && fs.existsSync(path.join(dir, "versions", v4)) && fs.readdirSync(path.join(dir, "versions")).length >= before, JSON.stringify(rb.json));
+    await call(base, "PUT", tok, { baseRev: 6, data: env1 });
+    t.eq("ชุดเข้ารหัสแล้ว: ส่งข้อมูลไม่เข้ารหัสทับ → 422", (await call(base, "PUT", tok, { baseRev: 7, data: { residents: [] } })).status, 422);
+    t.eq("ใหญ่เกิน MAX_MB → 413", (await call(base, "PUT", tok, { baseRev: 7, data: { ...env1, ct: "a".repeat(1.2 * 1024 * 1024) } })).status, 413);
     t.eq("JSON เสีย → 400 · เส้นทางอื่น → 404", [(await call(base, "PUT", tok, "{oops")).status, (await call(base.replace("dataset", "other"), "GET", tok)).status], [400, 404]);
     const log = fs.readFileSync(path.join(dir, "access.log"), "utf8").trim().split("\n").map(l => JSON.parse(l));
     t.check("บันทึกการเข้าถึง: มีชื่อบัญชีและผลทุกคำขอ ไม่มีเนื้อข้อมูล", log.some(e => e.user === "admin" && e.action === "put" && e.result === 200) && log.some(e => e.result === 401) && !/"ct"/.test(JSON.stringify(log)));
     let last;
     for (let i = 0; i < 21; i++) last = await call(base, "GET", "y".repeat(40) + i);
-    t.eq("เดาโทเคนผิดเกิน 20 ครั้งใน 10 นาที → 429 (แม้โทเคนถูกจาก IP เดียวกัน)", [last.status, (await call(base, "GET", tok)).status], [429, 429]);
+    t.eq("เดาโทเคนผิดเกิน 20 ครั้งใน 10 นาที → 429 แต่โทเคนที่ถูกจาก IP เดียวกันยังใช้ได้ (หลัง proxy ทุกคนอาจเป็น IP เดียวกัน)",
+      [last.status, (await call(base, "GET", tok)).status], [429, 200]);
   } finally { p.kill(); }
+
+  /* ค่าเริ่มต้นเก็บทุกรุ่นใน 7 วัน: ส่งก้อนขยะรัว ๆ เกินจำนวนที่เก็บ ก็ไล่ลบรุ่นดีที่เพิ่งมีไม่ได้ */
+  {
+    const d3 = fs.mkdtempSync(path.join(os.tmpdir(), "mnrh-srv-"));
+    const t3 = tokenFor(d3, "admin");
+    const s3 = await boot({ DATA_DIR: d3, KEEP_VERSIONS: "2" });
+    try {
+      for (let i = 0; i < 6; i++) await call(s3.base, "PUT", t3, { baseRev: i, data: { ...env1, ct: "c" + i } });
+      const n = fs.readdirSync(path.join(d3, "versions")).length;
+      t.eq("ส่งรัว 6 ครั้งโดยตั้งเก็บ 2 รุ่น: รุ่นที่อายุไม่ถึง 7 วันยังอยู่ครบ 5 รุ่น", n, 5);
+    } finally { s3.p.kill(); fs.rmSync(d3, { recursive: true, force: true }); }
+  }
 
   /* ---------- แอปตัวจริงต่อเข้าเซิร์ฟเวอร์: เปิดการเข้ารหัส → ส่ง → ดึงกลับ (ผ่าน page.route เหมือนมี Caddy อยู่โดเมนเดียวกัน) ---------- */
   const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "mnrh-srv-"));

@@ -34,14 +34,21 @@ const PORT = +(process.env.PORT || 8090);
 const HOST = process.env.HOST || "127.0.0.1";
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, "data"));
 const KEEP_VERSIONS = Math.max(0, +(process.env.KEEP_VERSIONS || 30));
+/* รุ่นที่อายุน้อยกว่านี้ไม่ถูกลบแม้เกินจำนวน — คนที่ได้โทเคนไปส่งก้อนขยะรัว ๆ จะไล่ล้างรุ่นดีทิ้งไม่ได้ */
+const VERSION_MIN_DAYS = Math.max(0, +(process.env.VERSION_MIN_DAYS ?? 7));
 const MAX_BYTES = Math.max(1, +(process.env.MAX_MB || 15)) * 1024 * 1024;
 const ALLOW_PLAINTEXT = process.env.ALLOW_PLAINTEXT === "1";
 const CURRENT = () => path.join(DATA_DIR, "dataset.json");
 const TOKENS = () => path.join(DATA_DIR, "tokens.json");
 const VERSIONS = () => path.join(DATA_DIR, "versions");
 const LOG = () => path.join(DATA_DIR, "access.log");
+/* เลขรุ่นสูงสุดที่เคยออก — ย้อนรุ่นด้วยมือแล้วรุ่นถัดไปต้องไม่ได้เลขที่เคยใช้ไปแล้ว */
+const HIGH = () => path.join(DATA_DIR, "highest-rev.txt");
+const highRev = () => { try { return +fs.readFileSync(HIGH(), "utf8") || 0; } catch { return 0; } };
 
-const isEnc = (d) => !!d && typeof d === "object" && !Array.isArray(d) && d.enc === ENC_VER;
+/* ต้องมีรูปร่างของก้อนเข้ารหัสจริง (มีเนื้อ มี iv มีรายชื่อผู้ถือกุญแจ) ไม่ใช่แค่ป้าย enc */
+const isEnc = (d) => !!d && typeof d === "object" && !Array.isArray(d) && d.enc === ENC_VER &&
+  typeof d.ct === "string" && d.ct.length > 0 && typeof d.iv === "string" && d.iv.length > 0 && Array.isArray(d.slots) && d.slots.length > 0;
 const sha256 = (s) => crypto.createHash("sha256").update(String(s), "utf8").digest("hex");
 const ensureDirs = () => { fs.mkdirSync(VERSIONS(), { recursive: true }); };
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { if (e.code === "ENOENT") return fallback; throw e; } };
@@ -93,10 +100,16 @@ function readBody(req) {
     req.on("error", reject);
   });
 }
+/* ชื่อไฟล์รุ่น = เลขรุ่น + เวลา → ไม่มีวันเขียนทับกัน (เดิมย้อนรุ่นตามคู่มือแล้วรุ่นถัดไปเขียนทับไฟล์เก่าเงียบ ๆ) */
+const VERSION_RE = /^dataset-r(\d+)(?:-(\d+))?\.json$/;
+const versionFiles = () => fs.readdirSync(VERSIONS()).map(n => VERSION_RE.exec(n)).filter(Boolean)
+  .map(m => ({ name: m[0], rev: +m[1], ts: +(m[2] || 0) })).sort((a, b) => b.rev - a.rev || b.ts - a.ts);
 function pruneVersions() {
-  const files = fs.readdirSync(VERSIONS()).map(n => /^dataset-r(\d+)\.json$/.exec(n)).filter(Boolean)
-    .map(m => ({ name: m[0], rev: +m[1] })).sort((a, b) => b.rev - a.rev);
-  files.slice(KEEP_VERSIONS).forEach(f => fs.unlinkSync(path.join(VERSIONS(), f.name)));
+  const cutoff = Date.now() - VERSION_MIN_DAYS * 86400000;
+  versionFiles().slice(KEEP_VERSIONS).forEach(f => {
+    const full = path.join(VERSIONS(), f.name);
+    if (fs.statSync(full).mtimeMs < cutoff) fs.unlinkSync(full);
+  });
 }
 
 /* อ่าน-เทียบรุ่น-เขียน ต้องเป็นจังหวะเดียว: คิวคำขอเขียนทีละรายการ (โปรเซสเดียว) */
@@ -108,9 +121,13 @@ async function handle(req, res) {
   const url = new URL(req.url, "http://localhost");
   if (url.pathname !== ROUTE) return send(res, 404, { error: "not found" });
   if (req.method !== "GET" && req.method !== "PUT") return send(res, 405, { error: "method not allowed" });
-  if (tooManyFails(ip)) { logAccess({ ip, action: req.method, result: 429 }); return send(res, 429, { error: "too many failed attempts — try again later" }); }
+  /* ตรวจโทเคนก่อน — โทเคนถูกผ่านเสมอ · นับ/บล็อกเฉพาะโทเคนผิด (หลัง proxy/tunnel ทุกคนอาจเห็นเป็น IP เดียวกัน
+     ถ้าเช็คบล็อกก่อน คนนอกส่งโทเคนมั่ว 20 ครั้งก็ปิดการซิงก์ของผู้ดูแลจริงได้) */
   const user = userForToken(String(req.headers.authorization || "").replace(/^Bearer\s+/i, ""));
-  if (!user) { noteFail(ip); logAccess({ ip, action: req.method, result: 401 }); return send(res, 401, { error: "unauthorised" }); }
+  if (!user) {
+    if (tooManyFails(ip)) { logAccess({ ip, action: req.method, result: 429 }); return send(res, 429, { error: "too many failed attempts — try again later" }); }
+    noteFail(ip); logAccess({ ip, action: req.method, result: 401 }); return send(res, 401, { error: "unauthorised" });
+  }
 
   if (req.method === "GET") {
     const doc = readJson(CURRENT(), { rev: 0 });
@@ -138,10 +155,13 @@ async function handle(req, res) {
       logAccess({ ip, user, action: "put", result: 422 });
       return send(res, 422, { error: "dataset is encrypted; refusing an unencrypted write" });
     }
-    const next = { rev: rev + 1, updatedAt: new Date().toISOString(), device: String(body.device || "").slice(0, 200), by: user, data: body.data };
+    /* รุ่นใหม่ต้องสูงกว่าทุกรุ่นที่เคยมี (ย้อนรุ่นด้วยมือแล้วเลขรุ่นต้องไม่ซ้ำของเดิม) */
+    const top = Math.max(rev, highRev(), ...versionFiles().map(f => f.rev));
+    const next = { rev: top + 1, updatedAt: new Date().toISOString(), device: String(body.device || "").slice(0, 200), by: user, data: body.data };
     const text = JSON.stringify(next);
-    if (rev > 0) writeAtomic(path.join(VERSIONS(), "dataset-r" + rev + ".json"), JSON.stringify(doc));
+    if (rev > 0) writeAtomic(path.join(VERSIONS(), "dataset-r" + rev + "-" + Date.now() + ".json"), JSON.stringify(doc));
     writeAtomic(CURRENT(), text);
+    writeAtomic(HIGH(), String(next.rev));
     pruneVersions();
     logAccess({ ip, user, action: "put", rev: next.rev, bytes: text.length, result: 200 });
     return send(res, 200, { ok: true, rev: next.rev, updatedAt: next.updatedAt, bytes: text.length });
