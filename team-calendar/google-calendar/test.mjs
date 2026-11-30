@@ -191,12 +191,12 @@ test("พฤหัสบดี: ER และ OPD ของสายฟ้าท�
   const on = (title, ymd) => PEOPLE.filter(p => w.cal(p).getEvents(bkk(ymd), bkk(ymd, "23:59")).some(e => e.title === title && e.getTag("sayfa"))).join();
   assert.deepEqual(["2026-12-03", "2026-12-10", "2026-12-31", "2027-01-28", "2027-02-25"].map(d => on("ER", d)), ["คงธัช", "", "ชนกันต์", "มานิตา", "ศุภศักดิ์"]);
   assert.deepEqual(["2026-12-17", "2026-12-24", "2027-01-14", "2027-02-11", "2027-03-11", "2027-04-08"].map(d => on("OPD", d)), ["มานิตา", "", "ชนกันต์", "คงธัช", "ศุภศักดิ์", "อดิศร"]);
-  assert.deepEqual(w.titlesOn("ชนกันต์", "2026-12-31").sort(), ["ER", "OR"]);     // ซ้อนกับ OR ประจำวันพฤหัสของชนกันต์
+  assert.deepEqual(w.titlesOn("ชนกันต์", "2026-12-31").sort(), ["ER", "OPD ปกส.", "OR"]);     // ซ้อนกับ OR ประจำวันพฤหัสของชนกันต์
   // วันหยุดพฤหัส 10 ธ.ค. และ 31 ธ.ค.: ทั้งคิวเลื่อนไปสัปดาห์ถัดไป ไม่ใช่รออีก 4 สัปดาห์
   w.run("step3a_previewHolidays(); step3b_applyHolidays()");
   assert.deepEqual(["2026-12-03", "2026-12-31", "2027-01-07", "2027-01-14", "2027-01-28", "2027-02-11"].map(d => on("ER", d)), ["คงธัช", "", "", "ชนกันต์", "", "มานิตา"]);
   assert.deepEqual(["2026-12-17", "2027-01-14", "2027-01-21", "2027-02-18"].map(d => on("OPD", d)), ["มานิตา", "", "ชนกันต์", "คงธัช"]);   // ตามตารางพฤหัสปี 2570 ของกลุ่มงาน
-  assert.match(w.run('formatDigest_(collectDay_("2026-12-03"), "today").text'), /🟢 คงธัช · 08:00–16:00 ER\n🟣 ชนกันต์ · 08:00–16:00 OR/);
+  assert.match(w.run('formatDigest_(collectDay_("2026-12-03"), "today").text'), /🟢 คงธัช\n   • 08:00–16:00 ER\n   • 13:00–15:00 OPD ปกส\.\n🟣 ชนกันต์ · 08:00–16:00 OR/);
 });
 
 test("ตั้งค่าครั้งแรก: ปฏิทิน 6 อัน งานประจำ และเวรพุธ · รันซ้ำไม่สร้างซ้ำ", () => {
@@ -207,7 +207,7 @@ test("ตั้งค่าครั้งแรก: ปฏิทิน 6 อั
   const singles = () => w.calendars.reduce((n, c) => n + c.singles.length, 0);
   assert.equal(series(), 6);
   const n = singles();
-  assert.equal(n, 45 * 2 + 11 + 11);                                          // พุธ 45 สัปดาห์ × 2 งาน + ER พฤหัส 11 รอบ + OPD พฤหัส 11 รอบ (ทุก 4 สัปดาห์)
+  assert.equal(n, 45 * 2 + 11 * 2 + 11);                                          // พุธ 45 สัปดาห์ × 2 งาน + ER พฤหัส 11 รอบ + OPD พฤหัส 11 รอบ (ทุก 4 สัปดาห์)
   w.run("step1_createCalendars(); step2_createRoutine(); syncRotations_([], today_());");
   assert.equal(w.calendars.length, 6);
   assert.equal(series(), 6);
@@ -800,7 +800,7 @@ test("แก้ตามผลตรวจโค้ด: รายการหล
   // ถอดเวรพฤหัส OPD ออกจาก CONFIG: เวรที่เหลือของชุดนั้นถูกลบ ไม่ค้างเป็นเวรผี
   w.run("CONFIG.rotations.pop(); step3a_previewHolidays(); step3b_applyHolidays();");
   assert.deepEqual(w.titlesOn("มานิตา", "2026-12-17"), []);
-  assert.deepEqual(w.titlesOn("คงธัช", "2026-12-03"), ["ER"]);
+  assert.deepEqual(w.titlesOn("คงธัช", "2026-12-03"), ["ER", "OPD ปกส."]);
 });
 
 test("แก้ตามผลตรวจโค้ด: ขั้น 3ก เตือนรายการซ้ำที่สคริปต์ไม่ได้งด · 429 ที่ไม่ใช่โควตาเดือนต้องล้ม · บอทถูกนำออกจากกลุ่ม", () => {
