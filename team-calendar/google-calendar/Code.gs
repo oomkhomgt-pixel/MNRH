@@ -323,6 +323,51 @@ function step2_createRoutine() {
   console.log('เสร็จ: สร้าง ' + created + ' ชุด · ข้าม (มีแล้ว) ' + skipped + ' ชุด · ต่อไปรัน step3a_previewHolidays (ดูวันหยุดและลำดับเวรก่อน ยังไม่แก้อะไร)');
 }
 
+/**
+ * รับชุดงานประจำที่ถูกสร้างใหม่กลับมาให้สคริปต์รู้จัก (รันซ้ำได้ ไม่แก้รายการในปฏิทิน แก้เฉพาะบันทึกของสคริปต์)
+ * ใช้เมื่อมีคนแก้งานประจำในแอปปฏิทินแบบ "รายการในอนาคตทั้งหมด / รายการนี้และรายการต่อจากนี้" — Google/Apple จะสร้างชุดใหม่
+ * ที่สคริปต์ไม่รู้จัก: ไม่ถูกงดในวันหยุด แลกเวรแบบไม่ระบุงานไม่เจอ และคำสั่งลาไม่งดให้
+ * วิธีจับคู่: รายการซ้ำในปฏิทินของท่านนั้น ที่ชื่อ วันในสัปดาห์ และเวลา ตรงกับ CONFIG.routine และพบอย่างน้อย 2 สัปดาห์ใน 10 สัปดาห์ข้างหน้า
+ * รันแล้วให้รัน step3a_previewHolidays ตามด้วย step3b_applyHolidays เพื่อให้ชุดที่รับกลับมาถูกงดในวันหยุดด้วย
+ */
+function adoptRoutineSeries() {
+  checkConfig_(CONFIG);
+  const today = today_();
+  const made = getJson_(PROP.ROUTINE, {});
+  const known = {};
+  Object.keys(made).forEach(function (k) { known[made[k].id] = 1; });
+  let added = 0, same = 0, missing = 0;
+  routinePlan_(CONFIG, today).forEach(function (s) {
+    const cal = getCal_(s.calendar);
+    const want = DAY_CODES.indexOf(CONFIG.routine.filter(function (r) { return s.key.indexOf(r.key + '|') === 0; })[0].day);
+    const seen = {};   // id ของชุด → จำนวนสัปดาห์ที่พบ
+    cal.getEvents(at_(today, '00:00'), at_(addDays_(today, 70), '00:00')).forEach(function (ev) {
+      if (ev.isAllDayEvent() || !ev.isRecurringEvent()) return;
+      const d = ymd_(ev.getStartTime());
+      if (weekday_(d) !== want || String(ev.getTitle() || '').trim() !== s.title) return;
+      if (hm_(ev.getStartTime()) !== s.start || hm_(ev.getEndTime()) !== s.end) return;
+      seen[ev.getId()] = (seen[ev.getId()] || 0) + 1;
+    });
+    const what = calName_(s.calendar) + ': ' + s.title + ' วัน' + TH_DAYS[want] + ' ' + s.start + '–' + s.end;
+    const ids = Object.keys(seen);
+    if (!ids.length) { missing++; console.warn('❗ ' + what + ' — ไม่พบรายการซ้ำที่ตรงกันใน 10 สัปดาห์ข้างหน้า (ถูกลบ เปลี่ยนชื่อ/เวลา หรือกลายเป็นรายการเดี่ยว) ตรวจในปฏิทิน'); return; }
+    ids.forEach(function (id) {
+      if (known[id]) { same++; console.log('✅ ' + what + ' — รู้จักอยู่แล้ว (' + seen[id] + ' สัปดาห์)'); return; }
+      if (seen[id] < 2) { console.warn('❗ ' + what + ' — พบชุดใหม่แต่มีแค่ ' + seen[id] + ' สัปดาห์ ไม่รับ (ตรวจในปฏิทินว่าตั้งใจหรือไม่)'); return; }
+      let key = s.key + '|adopt', n = 1;
+      while (made[key + n]) n++;
+      made[key + n] = { id: id, cal: s.calendar, skip: s.skipHolidays ? 1 : 0 };
+      known[id] = 1;
+      added++;
+      console.log('➕ ' + what + ' — รับชุดที่ถูกสร้างใหม่กลับมาแล้ว (' + seen[id] + ' สัปดาห์)');
+    });
+    if (ids.length > 1) console.warn('ℹ️ ' + what + ' — มีมากกว่าหนึ่งชุดในช่วงนี้ (' + ids.length + ' ชุด) ตรวจในปฏิทินว่าไม่มีสัปดาห์ที่ซ้อนกัน');
+  });
+  setJson_(PROP.ROUTINE, made);
+  console.log('เสร็จ: รับกลับ ' + added + ' ชุด · รู้จักอยู่แล้ว ' + same + ' ชุด · ไม่พบ ' + missing + ' ชุด' +
+    (added ? ' · ต่อไปรัน step3a_previewHolidays แล้ว step3b_applyHolidays เพื่อให้ชุดที่รับกลับถูกงดในวันหยุดด้วย' : ''));
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 //  ขั้นที่ 3 — ตัดงานประจำออกในวันหยุดราชการ (รันซ้ำได้ · ตั้งให้รันเองทุกเดือนในขั้นที่ 6)
 // ══════════════════════════════════════════════════════════════════════════════

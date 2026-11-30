@@ -1202,3 +1202,22 @@ test("คำสั่งเวรหลังตรวจรอบสอง: ว
   w3.run("sendMorning()");
   assert.match(w3.pushes().at(-1).body.messages[0].text, /^⚠️ งานประจำและเวรวนลงไว้ถึง พฤหัสบดี 30 ก\.ย\. 2570 \(อีก 31 วัน\)/);
 });
+
+test("รับชุดงานประจำที่ถูกสร้างใหม่กลับมา: ชุดใหม่ไม่ถูกงดในวันหยุดจนกว่าจะรับกลับ · รันซ้ำไม่เพิ่มซ้ำ · แลกเวรไม่ระบุงานกลับมาเจอ", () => {
+  const { w, say } = lineWorld("2026-11-24T09:00:00+07:00", "A");
+  // จำลองการแก้ "รายการในอนาคตทั้งหมด" จากแอปปฏิทิน: ชุด OR อังคารของมานิตาและ OPD จันทร์ ได้รหัสชุดใหม่
+  w.cal("มานิตา").series.find(x => x.title === "OR").id = "NEW-UID-1";
+  w.cal("ทุกคน").series.find(x => x.title === "OPD").id = "NEW-UID-2";
+  w.run("step3a_previewHolidays(); step3b_applyHolidays();");
+  assert.deepEqual(w.titlesOn("ทุกคน", "2026-12-07"), ["OPD"]);                   // สคริปต์ไม่รู้จักชุดใหม่: วันหยุดไม่ถูกงด
+  w.props.set("LINE_USERS", JSON.stringify({ Um: "มานิตา", Uk: "คงธัช" }));
+  assert.match(say("แลกเวร 1 ธ.ค. มานิตา คงธัช", "Um"), /ไม่พบเวรที่ระบบลงให้/);
+  w.run("adoptRoutineSeries(); adoptRoutineSeries();");                           // รันซ้ำ: ไม่เพิ่มซ้ำ
+  const ids = Object.values(JSON.parse(w.props.get("ROUTINE_SERIES"))).map(x => x.id);
+  assert.equal(ids.filter(x => x === "NEW-UID-1").length, 1);
+  assert.equal(ids.filter(x => x === "NEW-UID-2").length, 1);
+  w.run("step3a_previewHolidays(); step3b_applyHolidays();");
+  assert.deepEqual(w.titlesOn("ทุกคน", "2026-12-07"), []);                        // รับกลับแล้ว: งดในวันหยุด
+  assert.deepEqual(w.titlesOn("ทุกคน", "2026-12-14"), ["OPD"]);
+  assert.match(say("แลกเวร 1 ธ.ค. มานิตา คงธัช", "Um"), /มานิตา → คงธัช: 08:00–16:00 OR/);
+});
