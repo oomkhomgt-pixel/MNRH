@@ -16,7 +16,9 @@ export default async function run() {
       const tcRow = cs.template.find(x => x.topicConference);
       const others = cs.template.filter(x => x !== tcRow);
       let iso = todayISO();
-      while (new Date(iso + "T00:00:00").getDay() !== tcRow.day) iso = addDaysISO(iso, 1);
+      /* ข้ามพฤหัสฯ ที่เป็นวันหยุดราชการ (เช่น 31 ธ.ค.) — แอปล้างคาบของวันหยุดทั้งวันโดยตั้งใจ */
+      const holiday = (d) => (store.data.duty || []).some(x => x.date === d && x.holiday);
+      while (new Date(iso + "T00:00:00").getDay() !== tcRow.day || holiday(iso)) iso = addDaysISO(iso, 1);
       const sessions = sessionsForDate(iso).filter(s => s.kind === "central");
       const tcSessions = sessions.filter(s => s.topicConference);
       const otherSessions = sessions.filter(s => !s.topicConference);
